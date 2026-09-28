@@ -1,0 +1,43 @@
+{
+  "name": "adscrawl/adscrawl",
+  "description": "Official PHP SDK for the AdsCrawl browser, extraction, screenshot, CDP, and cloud browser APIs.",
+  "type": "library",
+  "license": "MIT",
+  "homepage": "https://www.adscrawl.net",
+  "keywords": [
+    "adscrawl",
+    "browser automation",
+    "web scraping",
+    "screenshot",
+    "cdp"
+  ],
+  "authors": [
+    {
+      "name": "AdsCrawl",
+      "email": "support@adscrawl.net",
+      "homepage": "https://www.adscrawl.net"
+    }
+  ],
+  "support": {
+    "issues": "https://github.com/AdsCrawl/adscrawl-php/issues",
+    "source": "https://github.com/AdsCrawl/adscrawl-php"
+  },
+  "require": {
+    "php": "^8.1",
+    "ext-curl": "*",
+    "ext-json": "*"
+  },
+  "autoload": {
+    "psr-4": {
+      "AdsCrawl\\": "src/"
+    }
+  },
+  "scripts": {
+    "lint": "find src examples tests -name '*.php' -print0 | xargs -0 -n1 php -l",
+    "test": "php tests/run.php",
+    "check": [
+      "@lint",
+      "@test"
+    ]
+  }
+}
