@@ -63,7 +63,9 @@ test('content, article, and screenshot requests', static function (): void {
         if ($path === '/html' && $payload['contentMode'] === 'json') {
             return new HttpResponse(200, [], '{"title":"AdsCrawl","content":"<p>x</p>","textContent":"x","length":1}');
         }
-        if ($path === '/screenshot') {
+        if ($path === '/screenshot') { return new HttpResponse(200, [], '{"screenshot":"https://images.example/page.png"}'); }
+        if ($path === '/page.png') {
+            assertTrue(!isset($headers['X-API-Key']));
             return new HttpResponse(200, [], "\x89PNG\r\n\x1a\nbody");
         }
         throw new RuntimeException('Unexpected request: ' . $url);
@@ -73,10 +75,10 @@ test('content, article, and screenshot requests', static function (): void {
     assertSameValue('# AdsCrawl', $client->markdown(['url' => 'https://www.adscrawl.net']));
     assertSameValue('AdsCrawl', $client->article(['url' => 'https://www.adscrawl.net'])['title']);
     assertTrue(str_starts_with($client->screenshot(['url' => 'https://www.adscrawl.net']), "\x89PNG"));
-    assertSameValue(3, count($requests));
+    assertSameValue(4, count($requests));
     assertSameValue('test-key', $requests[0]['headers']['X-API-Key']);
     assertSameValue('https://www.adscrawl.net', $requests[0]['payload']['url']);
-    assertSameValue(90_000, $requests[0]['timeoutMs']);
+    assertSameValue(160_000, $requests[0]['timeoutMs']);
 });
 
 test('routing, cloud proxy, and resource id validation', static function (): void {
@@ -93,7 +95,7 @@ test('routing, cloud proxy, and resource id validation', static function (): voi
         ]),
         'cannot be combined',
     );
-    assertThrows(InvalidArgumentException::class, static fn () => $client->cloudBrowsers->launch([]), 'proxy');
+    assertThrows(InvalidArgumentException::class, static fn () => $client->cloudBrowsers->launch([]), 'launch was removed');
     assertThrows(InvalidArgumentException::class, static fn () => $client->cdp->close('..'));
 });
 
@@ -136,8 +138,8 @@ test('API errors redact API, proxy, and response secrets', static function (): v
         '{"error":"bad test-key password-secret","code":"BAD_REQUEST","id":"browser-1","password":"password-secret","url":"https://x.test/?token=token-secret"}',
     );
     $client = new Client(apiKey: 'test-key', transport: $transport);
-    $error = assertThrows(ApiException::class, static fn () => $client->cloudBrowsers->launch([
-        'proxy' => [
+    $error = assertThrows(ApiException::class, static fn () => $client->html([
+        'url' => 'https://example.com', 'proxy' => [
             'server' => 'http://proxy.test:8080',
             'username' => 'user-secret',
             'password' => 'password-secret',
@@ -163,7 +165,7 @@ test('SPA and cloud endpoints validate expected response shapes', static functio
         if ($path === '/spa-extract') {
             return new HttpResponse(200, [], '{"mode":"extract","page":{"url":"https://www.adscrawl.net","title":"AdsCrawl"},"data":{"title":"AdsCrawl"},"missingFields":[]}');
         }
-        if ($path === '/cloud-browsers/launch') {
+        if ($path === '/cloud-browsers/browser-1/start') {
             $launchTimeout = $timeoutMs;
             return new HttpResponse(200, [], '{"ok":true,"id":"browser-1","source":"launch","deleteOnStop":false,"runtime":{"status":"running"}}');
         }
@@ -175,20 +177,19 @@ test('SPA and cloud endpoints validate expected response shapes', static functio
         'url' => 'https://www.adscrawl.net',
         'fields' => ['title' => ['source' => 'dom', 'selector' => 'h1', 'value' => 'text']],
     ])['data']['title']);
-    assertSameValue('browser-1', $client->cloudBrowsers->launch([
-        'proxy' => ['server' => 'http://proxy.test:8080'],
-        'tabs' => ['https://www.adscrawl.net'],
-    ])['id']);
-    assertSameValue(195_000, $launchTimeout);
+    assertSameValue('running', $client->cloudBrowsers->start('browser-1')['runtime']['status']);
+    assertSameValue(160_000, $launchTimeout);
 });
 
 test('unexpected JSON response shapes fail closed', static function (): void {
     $client = new Client(
         apiKey: 'test-key',
-        transport: static fn (): HttpResponse => new HttpResponse(200, [], '{"title":"missing article fields"}'),
+        transport: static fn (): HttpResponse => new HttpResponse(200, [], '[]'),
     );
-    assertThrows(ResponseException::class, static fn () => $client->article(['url' => 'https://www.adscrawl.net']), 'shape');
+    assertThrows(ResponseException::class, static fn () => $client->article(['url' => 'https://www.adscrawl.net']), 'JSON');
 });
+
+require __DIR__ . '/contracts.php';
 
 $failures = 0;
 foreach ($tests as $name => $run) {

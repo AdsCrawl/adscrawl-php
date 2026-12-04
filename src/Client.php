@@ -15,14 +15,12 @@ use AdsCrawl\Service\SPAService;
 final class Client
 {
     private const DEFAULT_BASE_URL = 'https://api.adscrawl.net';
-    private const DEFAULT_TIMEOUT_MS = 90_000;
-    private const LAUNCH_TIMEOUT_MS = 195_000;
+    private const DEFAULT_TIMEOUT_MS = 160_000;
     private const MAX_BODY_BYTES = 67_108_864;
 
     private string $apiKey;
     private string $baseUrl;
     private int $timeoutMs;
-    private bool $customTimeout;
 
     /** @var null|callable(string, string, array<string, string>, ?string, int): HttpResponse */
     private $transport;
@@ -62,7 +60,6 @@ final class Client
 
         $this->apiKey = $key;
         $this->timeoutMs = $timeoutMs ?? self::DEFAULT_TIMEOUT_MS;
-        $this->customTimeout = $timeoutMs !== null;
         $this->transport = $transport;
         $this->spa = new SPAService($this);
         $this->cdp = new CDPService($this);
@@ -70,60 +67,67 @@ final class Client
     }
 
     /** @param array<string, mixed> $options */
-    public function html(array $options, ?int $timeoutMs = null): string
+    public function html(array $options, ?int $timeoutMs = null): string|array
     {
         self::validateRouting($options);
-        $body = $this->request('POST', '/html', [...$options, 'contentMode' => 'html'], $timeoutMs);
-        if (trim($body) === '') {
-            throw new ResponseException('AdsCrawl returned empty page content.');
+        if (array_key_exists('formats', $options) && array_key_exists('contentMode', $options)) {
+            throw new \InvalidArgumentException('formats and contentMode cannot be combined.');
         }
-
+        if (array_key_exists('formats', $options) || ($options['contentMode'] ?? '') === 'json') {
+            return $this->requestJson('POST', '/html', $options, $timeoutMs);
+        }
+        $body = $this->request('POST', '/html', $options, $timeoutMs);
+        if (trim($body) === '') { throw new ResponseException('AdsCrawl returned empty page content.'); }
         return $body;
     }
 
-    /** @param array<string, mixed> $options */
+    public function capture(array $options, ?int $timeoutMs = null): array
+    {
+        if (empty($options['formats'])) { throw new \InvalidArgumentException('capture requires a nonempty formats list.'); }
+        return $this->html($options, $timeoutMs);
+    }
+
     public function markdown(array $options, ?int $timeoutMs = null): string
     {
-        self::validateRouting($options);
-        $body = $this->request('POST', '/html', [...$options, 'contentMode' => 'markdown'], $timeoutMs);
-        if (trim($body) === '') {
-            throw new ResponseException('AdsCrawl returned empty page content.');
-        }
-
-        return $body;
+        return $this->html([...$options, 'contentMode' => 'markdown'], $timeoutMs);
     }
 
-    /**
-     * @param array<string, mixed> $options
-     * @return array<string, mixed>
-     */
+    public function json(array $options, ?int $timeoutMs = null): array
+    {
+        return $this->html([...$options, 'contentMode' => 'json'], $timeoutMs);
+    }
+
+    /** @deprecated Use json(); extracted fields have no fixed article schema. */
     public function article(array $options, ?int $timeoutMs = null): array
     {
-        self::validateRouting($options);
-
-        return $this->requestJson(
-            'POST',
-            '/html',
-            [...$options, 'contentMode' => 'json'],
-            $timeoutMs,
-            true,
-            static fn (array $value): bool => self::hasString($value, 'title')
-                && self::hasString($value, 'content')
-                && self::hasString($value, 'textContent')
-                && isset($value['length']) && is_int($value['length']),
-        );
+        return $this->json($options, $timeoutMs);
     }
 
-    /** @param array<string, mixed> $options */
-    public function screenshot(array $options, ?int $timeoutMs = null): string
+    public function screenshotUrl(array $options, ?int $timeoutMs = null): array
     {
         self::validateRouting($options);
-        $body = $this->request('POST', '/screenshot', $options, $timeoutMs);
-        if (!str_starts_with($body, "\x89PNG\r\n\x1a\n")) {
-            throw new ResponseException('AdsCrawl returned an invalid PNG screenshot.');
-        }
+        return $this->requestJson('POST', '/screenshot', $options, $timeoutMs, true,
+            static fn (array $value): bool => self::hasString($value, 'screenshot'));
+    }
 
+    public function screenshot(array $options, ?int $timeoutMs = null): string
+    {
+        $url = $this->screenshotUrl($options, $timeoutMs)['screenshot'];
+        $parts = parse_url($url);
+        if ($parts === false || ($parts['scheme'] ?? '') !== 'https' || empty($parts['host']) || isset($parts['user']) || isset($parts['pass'])) {
+            throw new ResponseException('Invalid screenshot URL.');
+        }
+        $body = $this->request('GET', '', null, $timeoutMs, false, [$url], absoluteUrl: $url, maxBytes: 8 * 1024 * 1024);
+        if (!str_starts_with($body, "\x89PNG\r\n\x1a\n")) { throw new ResponseException('AdsCrawl returned an invalid PNG screenshot.'); }
         return $body;
+    }
+
+    public function similarSites(array $options, ?int $timeoutMs = null): array
+    {
+        $limit = $options['limit'] ?? 10;
+        if (!is_int($limit) || $limit < 1 || $limit > 20) { throw new \InvalidArgumentException('limit must be an integer from 1 to 20.'); }
+        return $this->requestJson('POST', '/similar-sites', $options, $timeoutMs, true,
+            static fn (array $value): bool => self::hasObject($value, 'target') && self::hasList($value, 'candidates'));
     }
 
     /**
@@ -138,6 +142,10 @@ final class Client
         ?int $timeoutMs = null,
         bool $authenticate = true,
         array $extraSecrets = [],
+        ?string $absoluteUrl = null,
+        array $extraHeaders = [],
+        ?string $rawBody = null,
+        int $maxBytes = self::MAX_BODY_BYTES,
     ): string {
         $deadline = $timeoutMs ?? $this->timeoutMs;
         if ($deadline <= 0) {
@@ -149,7 +157,7 @@ final class Client
         if ($body !== null) {
             self::collectSecrets($body, $secrets);
             try {
-                $payload = json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+                $payload = json_encode((object) $body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
             } catch (\JsonException $error) {
                 throw new \InvalidArgumentException('Unable to encode the AdsCrawl request as JSON.', 0, $error);
             }
@@ -157,7 +165,7 @@ final class Client
 
         $headers = [
             'Accept' => '*/*',
-            'User-Agent' => 'adscrawl-php/0.1.0',
+            'User-Agent' => 'adscrawl-php/0.2.0',
         ];
         if ($authenticate) {
             $headers['X-API-Key'] = $this->apiKey;
@@ -166,16 +174,20 @@ final class Client
             $headers['Content-Type'] = 'application/json';
         }
 
+        $headers = [...$headers, ...$extraHeaders];
+        if ($rawBody !== null) { $payload = $rawBody; }
+        $url = $absoluteUrl ?? $this->baseUrl . $path;
+        if ($absoluteUrl !== null && $authenticate) { throw new \InvalidArgumentException("External downloads cannot use API authentication."); }
         $transport = $this->transport;
         $response = $transport !== null
-            ? $transport($method, $this->baseUrl . $path, $headers, $payload, $deadline)
-            : $this->curlRequest($method, $this->baseUrl . $path, $headers, $payload, $deadline);
+            ? $transport($method, $url, $headers, $payload, $deadline)
+            : $this->curlRequest($method, $url, $headers, $payload, $deadline, $maxBytes);
 
         if (!$response instanceof HttpResponse) {
             throw new ResponseException('The custom transport must return an AdsCrawl\\HttpResponse.');
         }
-        if (strlen($response->body) > self::MAX_BODY_BYTES) {
-            throw new ResponseException('AdsCrawl response exceeds the 64 MiB safety limit.');
+        if (strlen($response->body) > $maxBytes) {
+            throw new ResponseException('AdsCrawl response exceeds the size limit.');
         }
         if ($response->status >= 200 && $response->status < 300) {
             return $response->body;
@@ -224,14 +236,16 @@ final class Client
         bool $authenticate = true,
         ?callable $validate = null,
         array $extraSecrets = [],
+        array $extraHeaders = [],
+        ?string $rawBody = null,
     ): array {
-        $raw = $this->request($method, $path, $body, $timeoutMs, $authenticate, $extraSecrets);
+        $raw = $this->request($method, $path, $body, $timeoutMs, $authenticate, $extraSecrets, extraHeaders: $extraHeaders, rawBody: $rawBody);
         try {
             $value = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
         } catch (\JsonException) {
             throw new ResponseException('AdsCrawl returned invalid or unexpected JSON.');
         }
-        if (!is_array($value) || array_is_list($value)) {
+        if (!is_array($value) || !str_starts_with(ltrim($raw), '{')) {
             throw new ResponseException('AdsCrawl returned invalid or unexpected JSON.');
         }
         if ($validate !== null && !$validate($value)) {
@@ -239,12 +253,6 @@ final class Client
         }
 
         return $value;
-    }
-
-    /** @internal */
-    public function launchTimeoutMs(): ?int
-    {
-        return $this->customTimeout ? null : self::LAUNCH_TIMEOUT_MS;
     }
 
     /** @param array<string, mixed> $settings */
@@ -274,7 +282,7 @@ final class Client
     /** @param array<string, mixed> $value */
     public static function hasObject(array $value, string $key): bool
     {
-        return isset($value[$key]) && is_array($value[$key]) && !array_is_list($value[$key]);
+        return isset($value[$key]) && is_array($value[$key]) && ($value[$key] === [] || !array_is_list($value[$key]));
     }
 
     /** @param array<string, mixed> $value */
@@ -341,6 +349,7 @@ final class Client
         array $headers,
         ?string $body,
         int $timeoutMs,
+        int $maxBytes,
     ): HttpResponse {
         $handle = curl_init($url);
         if ($handle === false) {
@@ -376,8 +385,8 @@ final class Client
 
                 return $length;
             },
-            CURLOPT_WRITEFUNCTION => static function ($curl, string $chunk) use (&$responseBody, &$tooLarge): int {
-                if (strlen($responseBody) + strlen($chunk) > self::MAX_BODY_BYTES) {
+            CURLOPT_WRITEFUNCTION => static function ($curl, string $chunk) use (&$responseBody, &$tooLarge, $maxBytes): int {
+                if (strlen($responseBody) + strlen($chunk) > $maxBytes) {
                     $tooLarge = true;
                     return 0;
                 }
@@ -395,7 +404,7 @@ final class Client
             $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
             $errno = curl_errno($handle);
             if ($tooLarge) {
-                throw new ResponseException('AdsCrawl response exceeds the 64 MiB safety limit.');
+                throw new ResponseException('AdsCrawl response exceeds the size limit.');
             }
             if ($result === false) {
                 if ($errno === CURLE_OPERATION_TIMEDOUT) {
@@ -430,7 +439,7 @@ final class Client
                 $value = str_replace($secret, '[REDACTED]', $value);
             }
         }
-        $value = preg_replace('/([?&](?:token|controlToken|apiKey|api_key)=)[^&#\\s"<>]+/i', '$1[REDACTED]', $value) ?? $value;
+        $value = preg_replace('/([?&](?:token|controlToken|cdpToken|leaseId|apiKey|api_key)=)[^&#\\s"<>]+/i', '$1[REDACTED]', $value) ?? $value;
 
         return preg_replace('/(\\b(?:https?|socks5):\\/\\/)[^\\s\\/@]+:[^\\s\\/@]+@/i', '$1[REDACTED]@', $value) ?? $value;
     }
@@ -450,7 +459,7 @@ final class Client
             $normalized = is_string($key) ? strtolower(str_replace(['-', '_'], '', $key)) : '';
             if (in_array($normalized, [
                 'apikey', 'xapikey', 'authorization', 'password', 'username', 'cookie', 'cookies',
-                'token', 'controltoken', 'websocketdebuggerurl', 'cdpbaseurl', 'controlurl', 'connecturl',
+                'token', 'controltoken', 'cdptoken', 'leaseid', 'connectionid', 'websocketdebuggerurl', 'cdpbaseurl', 'controlurl', 'connecturl',
             ], true)) {
                 $result[$key] = '[REDACTED]';
             } else {
@@ -476,7 +485,7 @@ final class Client
                 }
             }
             if (is_string($key)
-                && in_array(strtolower($key), ['password', 'username', 'token', 'controltoken'], true)
+                && in_array(strtolower($key), ['password', 'username', 'token', 'controltoken', 'cdptoken', 'leaseid'], true)
                 && is_string($item) && $item !== '') {
                 $secrets[] = $item;
             }

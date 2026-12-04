@@ -17,6 +17,9 @@
 - 参数数组与 HTTP API、TypeScript SDK 使用相同的 camelCase 字段。
 - 对计费请求和浏览器创建请求不会自动重试。
 
+
+> 本分支面向 0.2.0；注册表发布前请从此仓库构建/安装。已发布的 0.1.0 不支持最新截图、JSON 与云浏览器契约。详情见 [迁移说明](./MIGRATION.md)。
+
 ## 安装
 
 ```bash
@@ -55,8 +58,8 @@ use AdsCrawl\Client;
 
 $client = new Client();
 $html = $client->html(['url' => 'https://www.adscrawl.net']);
-$article = $client->article(['url' => 'https://www.adscrawl.net']);
-echo $article['title'] . "\n" . $article['textContent'];
+$article = $client->json(['url' => 'https://www.adscrawl.net']);
+print_r($article);
 
 $png = $client->screenshot([
     'url' => 'https://www.adscrawl.net',
@@ -116,7 +119,7 @@ $png = $client->screenshot([
         'speechVoices' => 'random', 'fonts' => 'random',
         'hardware' => 'random', 'doNotTrack' => 'random',
     ],
-], timeoutMs: 75_000);
+], timeoutMs: 100_000);
 file_put_contents('browserscan.png', $png);
 ```
 
@@ -174,28 +177,13 @@ try {
 
 ## 持久云浏览器
 
-```php
-<?php
+先创建保存的配置，再调用 start。代理、Cookie、指纹放在 create/update 的 browserSettings 中，启动时传空参数即可。旧 launch 已移除，SDK 会直接提示迁移。
 
-require __DIR__ . '/vendor/autoload.php';
+启动结果可同时提供签名 CDP 链接与 Live 地址。CDP 链接为空时检查 cdpErrorCode 并重新获取 endpoint，不要重复启动。Live 需要拥有者登录；可实时查看 Agent 操作，并人工完成登录或验证码。关闭 CDP 或 Live 不会停止实例。
 
-use AdsCrawl\Client;
+stop 返回 stopping 表示仍在关闭，需查询到 stopped 后才确认释放。配置在停止后保留，delete 只能删除已停止的配置。列表与详情返回摘要，不保证包含 browserSettings。
 
-$client = new Client();
-$launched = $client->cloudBrowsers->launch([
-    'proxy' => ['server' => getenv('ADSCRAWL_PROXY_SERVER')],
-    'tabs' => ['https://www.adscrawl.net'],
-]);
-$browserId = $launched['id'];
-try {
-    $profile = $client->cloudBrowsers->get($browserId);
-    echo $profile['runtime']['status'];
-} finally {
-    $client->cloudBrowsers->stop($browserId);
-}
-```
-
-使用 API Key 启动或快速创建云浏览器时，每次都必须传顶层自定义代理。返回 `stopping` 表示仍在关闭，需要轮询 `get()` 直到状态为 `stopped`。快速创建失败时，`ApiException::$resourceId` 可能包含需要清理的浏览器 ID。
+完整的创建、启动与确认停止示例：[examples/cloud-browser.php](./examples/cloud-browser.php)。新增筛选参数、CDP endpoint、文件 lease 接口与多格式采集见 [0.2 迁移说明](./MIGRATION.md)。
 
 ## 配置与错误处理
 
@@ -208,11 +196,11 @@ use AdsCrawl\Client;
 use AdsCrawl\Exception\ApiException;
 use AdsCrawl\Exception\TimeoutException;
 
-$client = new Client(baseUrl: 'https://api.adscrawl.net', timeoutMs: 90_000);
+$client = new Client(baseUrl: 'https://api.adscrawl.net', timeoutMs: 160_000);
 try {
     echo $client->markdown(
         ['url' => 'https://www.adscrawl.net', 'timeoutMs' => 60_000],
-        timeoutMs: 75_000,
+        timeoutMs: 100_000,
     );
 } catch (ApiException $error) {
     echo $error->status . ' ' . $error->apiCode . ' ' . $error->traceId;

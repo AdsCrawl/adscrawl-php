@@ -1,25 +1,27 @@
 <?php
 
 declare(strict_types=1);
-
 require __DIR__ . '/../vendor/autoload.php';
-
 use AdsCrawl\Client;
 
-$proxyServer = getenv('ADSCRAWL_PROXY_SERVER');
-if ($proxyServer === false || $proxyServer === '') {
-    throw new RuntimeException('Set ADSCRAWL_PROXY_SERVER before running this example.');
-}
-
 $client = new Client();
-$launched = $client->cloudBrowsers->launch([
-    'proxy' => ['server' => $proxyServer],
-    'tabs' => ['https://www.adscrawl.net'],
-]);
-$browserId = $launched['id'];
+$browserId = $client->cloudBrowsers->create([
+    'remark' => 'Agent workflow', 'browserSettings' => ['countryCode' => 'GLOBAL'],
+])['id'];
 try {
-    $profile = $client->cloudBrowsers->get($browserId);
-    echo $profile['id'] . ' ' . $profile['runtime']['status'] . "\n";
+    $result = $client->cloudBrowsers->start($browserId);
+    $runtime = $result['runtime'];
+    echo $browserId . ' ' . $runtime['status'] . "\n";
+    // Use $runtime['cdpBaseUrl'] when non-null; do not log connection URLs.
+    // Open $runtime['connectUrl'] privately as the profile owner to intervene.
 } finally {
-    $client->cloudBrowsers->stop($browserId);
+    $end = microtime(true) + 120;
+    $result = $client->cloudBrowsers->stop($browserId, 10_000);
+    while ($result['runtime']['status'] !== 'stopped' && microtime(true) < $end) {
+        sleep(1);
+        $result = $client->cloudBrowsers->get($browserId, 10_000);
+    }
+    if ($result['runtime']['status'] !== 'stopped') {
+        throw new RuntimeException('Stop unconfirmed for ' . $browserId . '; inspect the profile and retry stop.');
+    }
 }

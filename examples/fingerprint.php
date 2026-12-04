@@ -50,6 +50,6 @@ $png = $client->screenshot([
         'hardware' => 'random',
         'doNotTrack' => 'random',
     ],
-], timeoutMs: 75_000);
+], timeoutMs: 100_000);
 file_put_contents($output, $png);
 echo "Saved fingerprint-check screenshot to {$output}\n";

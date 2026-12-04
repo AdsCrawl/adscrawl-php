@@ -17,6 +17,9 @@ Turn a URL into rendered HTML, readable Markdown, structured data, or a PNG scre
 - Request arrays use the HTTP API's camelCase field names.
 - No automatic retries of metered requests or browser creation.
 
+
+> This branch targets 0.2.0. Build/install this checkout until the registry release is available. Published 0.1.0 does not support the current screenshot, JSON and cloud-browser contracts. See the [migration guide](./MIGRATION.md).
+
 ## Install
 
 ```bash
@@ -55,8 +58,8 @@ use AdsCrawl\Client;
 
 $client = new Client();
 $html = $client->html(['url' => 'https://www.adscrawl.net']);
-$article = $client->article(['url' => 'https://www.adscrawl.net']);
-echo $article['title'] . "\n" . $article['textContent'];
+$article = $client->json(['url' => 'https://www.adscrawl.net']);
+print_r($article);
 
 $png = $client->screenshot([
     'url' => 'https://www.adscrawl.net',
@@ -116,7 +119,7 @@ $png = $client->screenshot([
         'speechVoices' => 'random', 'fonts' => 'random',
         'hardware' => 'random', 'doNotTrack' => 'random',
     ],
-], timeoutMs: 75_000);
+], timeoutMs: 100_000);
 file_put_contents('browserscan.png', $png);
 ```
 
@@ -174,28 +177,13 @@ try {
 
 ## Persistent cloud browsers
 
-```php
-<?php
+Create a saved profile, then start it with empty options. Put proxy, cookies and fingerprint settings in `browserSettings` on create/update. The removed `launch` operation now raises a migration error before making a request.
 
-require __DIR__ . '/vendor/autoload.php';
+The start response can include both a signed CDP URL and an owner-authenticated Live URL. If `cdpBaseUrl` is null, inspect `cdpErrorCode` and request a new endpoint; do not start another browser. Open Live privately to watch the Agent, complete login or verification, and intervene. Closing Live or CDP does not stop the runtime.
 
-use AdsCrawl\Client;
+A `stopping` response is pending: poll the profile until `stopped`. Stop retains the profile; delete requires a stopped profile. List and detail responses are summaries and do not guarantee `browserSettings`.
 
-$client = new Client();
-$launched = $client->cloudBrowsers->launch([
-    'proxy' => ['server' => getenv('ADSCRAWL_PROXY_SERVER')],
-    'tabs' => ['https://www.adscrawl.net'],
-]);
-$browserId = $launched['id'];
-try {
-    $profile = $client->cloudBrowsers->get($browserId);
-    echo $profile['runtime']['status'];
-} finally {
-    $client->cloudBrowsers->stop($browserId);
-}
-```
-
-API-key starts and launches require an explicit top-level custom proxy. A `stopping` response means shutdown is pending; poll `get()` until `stopped`. A failed launch may expose a cleanup profile ID as `ApiException::$resourceId`.
+See the [complete create/start/confirmed-stop example](./examples/cloud-browser.php) and [0.2 migration guide](./MIGRATION.md) for filters, CDP endpoint, file leases and multi-format capture.
 
 ## Configuration and errors
 
@@ -208,11 +196,11 @@ use AdsCrawl\Client;
 use AdsCrawl\Exception\ApiException;
 use AdsCrawl\Exception\TimeoutException;
 
-$client = new Client(baseUrl: 'https://api.adscrawl.net', timeoutMs: 90_000);
+$client = new Client(baseUrl: 'https://api.adscrawl.net', timeoutMs: 160_000);
 try {
     echo $client->markdown(
         ['url' => 'https://www.adscrawl.net', 'timeoutMs' => 60_000],
-        timeoutMs: 75_000,
+        timeoutMs: 100_000,
     );
 } catch (ApiException $error) {
     echo $error->status . ' ' . $error->apiCode . ' ' . $error->traceId;
